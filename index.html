@@ -4063,6 +4063,26 @@ function scanSheet(g, w, h, L, cfg, HB, thr, ga) {
   });
   const noise = second.length ? second[Math.floor(second.length / 2)] : 0;
   thr = Math.max(thr, 2.2 * noise);
+  /* Độ tin cậy từng ô (đợt 3, học cách TNMaker tô tím câu mờ): ô tô yếu sát ngưỡng, ô thứ hai gần bằng
+     ô cao nhất (tô đè/tẩy chưa sạch) hoặc ô mờ dưới ngưỡng một chút đều bị đánh dấu chưa chắc để giáo
+     viên kiểm tra, thay vì âm thầm nhận hoặc bỏ. */
+  const uncertain = [];
+  const uncCheck = function (scores, meta) {
+    const idx = scores.map(function (v, i) { return i; }).sort(function (a, b) { return scores[b] - scores[a]; });
+    const mx = idx.length ? scores[idx[0]] : 0,
+      second = idx.length > 1 ? scores[idx[1]] : 0;
+    let reason = '';
+    if (mx >= thr && mx - thr < 0.1) reason = 'tô mờ';
+    else if (mx >= thr && second >= Math.max(0.7 * thr, 0.5 * mx)) reason = 'hai ô gần bằng nhau';
+    else if (mx < thr && mx > 0.04 && thr - mx < 0.06) reason = 'mờ dưới ngưỡng';
+    if (reason)
+      uncertain.push(Object.assign({}, meta, {
+        opts: reason === 'hai ô gần bằng nhau' ? [idx[0], idx[1]] : [idx[0]],
+        reason: reason,
+        mx: Math.round(mx * 1000) / 1000,
+        second: Math.round(second * 1000) / 1000
+      }));
+  };
   let marked = 0,
     seen = 0;
   const p1 = [],
@@ -4075,6 +4095,7 @@ function scanSheet(g, w, h, L, cfg, HB, thr, ga) {
     p1s[b.q][b.o] = rd(b);
   });
   for (let q = 0; q < cfg.n1; q++) {
+    uncCheck(p1s[q], { part: 1, q: q });
     p1[q] = decideMarks(p1s[q], thr);
     marked += p1[q].length;
     seen += 4;
@@ -4095,6 +4116,7 @@ function scanSheet(g, w, h, L, cfg, HB, thr, ga) {
   });
   for (let q = 0; q < cfg.n2; q++)
     for (let r = 0; r < 4; r++) {
+      uncCheck(p2s[q][r], { part: 2, q: q, r: r });
       const m = decideMarks(p2s[q][r], thr);
       p2[q][r] = m.length === 2 ? 'X' : m.length === 1 ? (m[0] === 0 ? 'D' : 'S') : '';
       marked += m.length;
@@ -4111,8 +4133,9 @@ const p3 = [];
   for (let q = 0; q < cfg.n3; q++) {
     let str = '';
     for (let c = 0; c < 4; c++) {
-      const cell = p3c[q][c],
-        m = decideMarks(
+      const cell = p3c[q][c];
+      uncCheck(cell.map(function (e) { return e.s; }), { part: 3, q: q, c: c, keys: cell.map(function (e) { return e.k; }) });
+      const m = decideMarks(
           cell.map(function (e) {
             return e.s;
           }),
@@ -4127,7 +4150,7 @@ const p3 = [];
     // Cắt bỏ khoảng trắng dư ở đuôi (nếu HS tô đúng từ trái sang phải)
     p3.push(str.replace(/\s+$/, ''));
   }
-  function readId(cells, cols) {
+  function readId(cells, cols, partName) {
     const sc = [],
       out = [];
     for (let c = 0; c < cols; c++) sc.push([]);
@@ -4135,13 +4158,14 @@ const p3 = [];
       sc[b.c][b.d] = rd(b);
     });
     for (let c = 0; c < cols; c++) {
+      uncCheck(sc[c], { part: partName, c: c });
       const m = decideMarks(sc[c], thr);
       out.push(m.length === 1 ? String(m[0]) : m.length === 0 ? '_' : '?');
     }
     return out;
   }
-  const sbd = readId(L.sbd, L.sbdN),
-    md = readId(L.md, L.mdN);
+  const sbd = readId(L.sbd, L.sbdN, 'sbd'),
+    md = readId(L.md, L.mdN, 'md');
   return {
     p1: p1,
     p2: p2,
@@ -4149,6 +4173,7 @@ const p3 = [];
     p1s: p1s,
     sbd: sbd,
     md: md,
+    uncertain: uncertain,
     markedRatio: seen ? marked / seen : 0,
     base: base,
     noise: noise,
@@ -4175,6 +4200,13 @@ function analyzeImage(imgData, w, h, cfg, thr) {
   res.ppm = ppm;
   res.foundMid = bands.foundMid;
   res.anchors = bands.anchors;
+  /* Độ rõ ảnh 0..1 (đợt 3): độ phân giải phiếu trong ảnh, tỉ lệ ô neo giữa nhận được và mức nhiễu ô tô.
+     Mức cài đặt Cao dùng điểm này để yêu cầu chụp lại; Tiêu chuẩn vẫn chấm kèm cảnh báo tím. */
+  const midTot = SHEET.bands ? 2 * (MARK_ROWS.length - 2) : 0,
+    resF = Math.max(0, Math.min(1, (ppm * K) / 6)),
+    midF = midTot ? Math.max(0, Math.min(1, bands.foundMid / midTot)) : 1,
+    noiseF = Math.max(0, Math.min(1, 1 - (res.noise || 0) / 0.12));
+  res.clarity = Math.round((midTot ? 0.4 * resF + 0.3 * midF + 0.3 * noiseF : 0.6 * resF + 0.4 * noiseF) * 1000) / 1000;
   return res;
 }
 
@@ -4570,6 +4602,9 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       p2: 1,
       p3: 0.25,
       tfLinear: false,
+      clarity: 'std',
+      subject: '',
+      room: '',
       thr: 0.08,
       td: 1,
       active: 0,
@@ -4622,6 +4657,9 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         p2: clampP(c.p2, 1),
         p3: clampP(c.p3, 0.25),
         tfLinear: !!c.tfLinear,
+        clarity: c.clarity === 'high' ? 'high' : 'std',
+        subject: String(c.subject || '').slice(0, 60),
+        room: String(c.room || '').slice(0, 40),
         tfLadder: Array.isArray(c.tfLadder) && c.tfLadder.length === 5 && c.tfLadder.every(function (x) { return isFinite(+x) && +x >= 0 && +x <= 1; }) ? c.tfLadder.map(Number) : null,
         essayMax: Math.max(0, Math.min(100, +c.essayMax || 0)),
         thr: c.td ? Math.max(0.08, Math.min(0.7, +c.thr || 0.08)) : 0.08,
@@ -4872,6 +4910,11 @@ function renderPhoto(sheetImg, cfg, marks, o) {
                     </div>
                     <div id="donutLegendPage" style="display: flex; flex-wrap: wrap; justify-content: center; gap: 12px;"></div>
                 </div>
+                <div style="border: 1px solid var(--line); border-radius: 12px; padding: 20px 16px; margin-top: 20px;">
+                    <div style="text-align: center; font-weight: bold; margin-bottom: 6px; font-size: 15px;">Độ khó từng câu</div>
+                    <p class="hint" style="text-align:center">Tỉ lệ đúng theo từng mã đề; câu tỉ lệ thấp là câu nhiều em sai nhất. Bảng đầy đủ nằm trong sheet DoKhoCauHoi khi tải Excel.</p>
+                    <div id="itemStatsPage"></div>
+                </div>
             `;
             
             // Lắng nghe sự kiện bấm bộ lọc
@@ -5009,6 +5052,27 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         
         if(donutChartElem) donutChartElem.style.background = `conic-gradient(#e91e63 0deg ${degYeu}deg, #ff9800 ${degYeu}deg ${degTb}deg, #cddc39 ${degTb}deg ${degKha}deg, #4caf50 ${degKha}deg 360deg)`;
         if(donutTotalElem) donutTotalElem.innerText = totalHs;
+        const itemElem = document.getElementById('itemStatsPage');
+        if (itemElem) {
+            const ist = itemStats(res);
+            if (!ist.groups.length) itemElem.innerHTML = '<p class="hint" style="text-align:center">Chưa đủ dữ liệu đáp án chi tiết để tính độ khó.</p>';
+            else itemElem.innerHTML = ist.groups.map(function (g) {
+                const flat = [];
+                g.p1.forEach(function (a, q) { if (a && a.n) flat.push(['I câu ' + (q + 1), a]); });
+                g.p2.forEach(function (row, q) { (row || []).forEach(function (a, ri) { if (a && a.n) flat.push(['II câu ' + (q + 1) + ' ý ' + 'abcd'[ri], a]); }); });
+                g.p3.forEach(function (a, q) { if (a && a.n) flat.push(['III câu ' + (q + 1), a]); });
+                flat.sort(function (x, y) { return x[1].ok / x[1].n - y[1].ok / y[1].n; });
+                const bar = function (label, a) {
+                    const pct = Math.round((a.ok / a.n) * 100);
+                    return '<div style="display:grid;grid-template-columns:110px 1fr 92px;gap:8px;align-items:center;margin:4px 0;font-size:13px"><span>' + esc(label) + '</span>' +
+                      '<span style="background:var(--line);border-radius:6px;height:12px;overflow:hidden"><span style="display:block;height:100%;width:' + pct + '%;background:' + (pct < 40 ? '#e91e63' : pct < 70 ? '#ff9800' : '#4caf50') + '"></span></span>' +
+                      '<span class="mono">' + pct + '% (' + a.ok + '/' + a.n + ')</span></div>';
+                };
+                return '<h3 class="re-h">' + esc((g.subject ? g.subject + ' · ' : '') + 'Mã đề ' + (g.md || '—') + ' · ' + g.n + ' bài') + '</h3>' +
+                  '<p class="hint">Khó nhất:</p>' + flat.slice(0, 8).map(function (x) { return bar(x[0], x[1]); }).join('') +
+                  '<p class="hint" style="margin-top:10px">Dễ nhất:</p>' + flat.slice(-5).reverse().map(function (x) { return bar(x[0], x[1]); }).join('');
+            }).join('') + (ist.excluded ? '<p class="hint">' + ist.excluded + ' bài sai mã đề hoặc thiếu đáp án chi tiết không tính vào độ khó.</p>' : '');
+        }
         if(donutLegendElem) donutLegendElem.innerHTML = `
             <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600;"><div style="width: 12px; height: 12px; border-radius: 3px; background:#e91e63"></div>Yếu (< ${formatScore(yeuThresh)}): ${counts.yeu}</div>
             <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600;"><div style="width: 12px; height: 12px; border-radius: 3px; background:#ff9800"></div>TB (${formatScore(yeuThresh)}-${formatScore(tbThresh-0.01)}): ${counts.tb}</div>
@@ -5197,7 +5261,14 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       '<input id="thrIn" type="range" min="8" max="60" step="1" value="' +
       Math.round(cfg.thr * 100) +
       '"><div class="range-lbls"><span>Nhạy, nhận cả nét mờ</span><span>Chặt, chỉ nhận ô tô ' +
-      'đậm</span></div></div>';
+      'đậm</span></div></div>' +
+      '<div class="fields" style="margin-top:12px"><div class="field"><label class="lbl" for="claritySel">Yêu cầu độ rõ ảnh</label>' +
+      '<select id="claritySel" class="mono" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)">' +
+      '<option value="std"' + (cfg.clarity !== 'high' ? ' selected' : '') + '>Tiêu chuẩn — vẫn chấm, câu mờ khoanh tím</option>' +
+      '<option value="high"' + (cfg.clarity === 'high' ? ' selected' : '') + '>Cao — ảnh mờ yêu cầu chụp lại</option></select></div>' +
+      '<div class="field"><label class="lbl" for="subjectIn">Môn học</label><input id="subjectIn" value="' + esc(cfg.subject || '') + '" placeholder="Ví dụ: Toán"></div>' +
+      '<div class="field"><label class="lbl" for="roomIn">Phòng thi</label><input id="roomIn" value="' + esc(cfg.room || '') + '" placeholder="Ví dụ: P.03"></div></div>' +
+      '<p class="hint">Môn và phòng được ghi vào từng bài chấm và cột Excel. Nhiều môn: tạo mỗi môn một lần chấm riêng; nhiều mã đề trong cùng môn chấm cùng lúc như hiện nay.</p>';
     $('#cfgCard').innerHTML = h;
     $$('[data-preset]', $('#cfgCard')).forEach(function (b) {
       b.onclick = function () {
@@ -5235,6 +5306,12 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       saveCfg();
       if (scan && scan.photo) reanalyze();
     };
+    const claritySel = $('#claritySel');
+    if (claritySel) claritySel.onchange = function () { cfg.clarity = this.value === 'high' ? 'high' : 'std'; saveCfg(); };
+    const subjectIn = $('#subjectIn');
+    if (subjectIn) subjectIn.onchange = function () { cfg.subject = this.value.trim(); saveCfg(); };
+    const roomIn = $('#roomIn');
+    if (roomIn) roomIn.onchange = function () { cfg.room = this.value.trim(); saveCfg(); };
 
     let k = '<div class="row"><h2>Đáp án</h2></div><div class="vchips">';
     cfg.versions.forEach(function (v, i) {
@@ -5999,6 +6076,8 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     const id = c.getImageData(0, 0, cv.width, cv.height);
     const r = analyzeImage(id, cv.width, cv.height, cfg, cfg.thr);
     if (r.error) return { error: r.error, source: source, photo: cv };
+    if (cfg.clarity === 'high' && source !== 'sample' && (r.clarity || 0) < 0.7)
+      return { error: 'clarity', source: source, photo: cv, clarity: r.clarity };
     const s = r;
     s.photo = cv;
     s.source = source;
@@ -6110,7 +6189,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         const cv = await fileToCanvas(files[i]),
           s = buildScan(cv, 'camera');
         if (s.error) {
-          rows.push({ name: files[i].name, err: true });
+          rows.push({ name: files[i].name, err: true, errKind: s.error });
           continue;
         }
         s.source = 'camera';
@@ -6123,7 +6202,8 @@ function renderPhoto(sheetImg, cfg, marks, o) {
           matched: s.matched,
           total: g.total,
           max: g.max,
-          bad: (s.sbdStr + s.mdStr).indexOf('?') >= 0
+          bad: (s.sbdStr + s.mdStr).indexOf('?') >= 0,
+          unc: (s.uncertain || []).length
         });
       } catch (e) {
         rows.push({ name: files[i].name, err: true });
@@ -6139,13 +6219,13 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       'đó bằng nút “Xem ảnh bài đã chấm”.</p><div class="list">';
     rows.forEach(function (r, i) {
       if (r.err) {
-        h += '<div class="item"><div><div class="who">Ảnh ' + (i + 1) + ': không đọc được</div><div class="meta">' + esc(r.name) + ' · thiếu 4 ô góc hoặc không mở được ảnh, hãy chụp lại</div></div><span></span><span></span></div>';
+        h += '<div class="item"><div><div class="who">Ảnh ' + (i + 1) + ': không đọc được</div><div class="meta">' + esc(r.name) + (r.errKind === 'clarity' ? ' · ảnh chưa đủ rõ theo mức Cao, hãy chụp lại hoặc đổi sang Tiêu chuẩn' : ' · thiếu 4 ô góc hoặc không mở được ảnh, hãy chụp lại') + '</div></div><span></span><span></span></div>';
       } else {
         const info = getStudentInfo(r.sbd) || {name: '', cls: ''};
         const nameStr = info.name ? '<div style="font-size: 16px; font-weight: 700; color: var(--fg); margin-bottom: 2px;">' + esc(info.name) + '</div>' : '';
         h += '<div class="item" style="align-items: flex-start; padding: 12px 0;"><div>' + nameStr +
           '<div class="meta" style="font-size: 13px; color: var(--muted); font-weight: 600;">SBD ' + esc(r.sbd || '—') + ' · Mã đề ' + esc(r.md || '—') + '</div><div class="meta" style="margin-top: 4px;">' + esc(r.name) +
-          (r.matched ? '' : ' · chưa khớp mã đề') + (r.bad ? ' · SBD hoặc mã đề đọc chưa chắc' : '') + '</div></div><span class="sc">' + fmt(r.total) + '</span><span></span></div>';
+          (r.matched ? '' : ' · chưa khớp mã đề') + (r.bad ? ' · SBD hoặc mã đề đọc chưa chắc' : '') + (r.unc ? ' · ' + r.unc + ' ô khoanh tím cần kiểm tra' : '') + '</div></div><span class="sc">' + fmt(r.total) + '</span><span></span></div>';
       }
     });
     out.innerHTML =
@@ -6486,6 +6566,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     c.drawImage(v, RG.rx, RG.ry, RG.rw, RG.rh, 0, 0, w, h);
     const r = analyzeImage(c.getImageData(0, 0, w, h), w, h, cfg, cfg.thr);
     if (r.error) return null;
+    if (cfg.clarity === 'high' && (r.clarity || 0) < 0.7) return null; /* chờ khung hình rõ hơn */
     r.sbdStr = r.sbd.join('');
     r.mdStr = r.md.join('');
     pickVersionFor(r);
@@ -6904,6 +6985,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
     const GOOD = '#1fb86a',
       BAD = '#ff4b3e',
       NEU = '#9aa3b5',
+      UNC = '#a855f7', /* tím: ô mờ/không chắc, giáo viên kiểm tra lại */
       KEY = '#ffb300'; // Đổi màu đáp án đúng thành Vàng
 
     // Vẽ Phần I
@@ -6945,6 +7027,16 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         })
       )
         poly(ringPts(sc, b, 1.4), KEY, false, lw * 1.2); 
+    });
+
+    // Khoanh tím nét đứt các ô chưa chắc (mờ/lóa/tô đè) đè lên vòng đúng/sai
+    (sc.uncertain || []).forEach(function (u) {
+      const ringU = function (b) { poly(ringPts(sc, b, 1.62), UNC, true, lw * 1.25); };
+      if (u.part === 1) sc.L.p1.forEach(function (b) { if (b.q === u.q && u.opts.indexOf(b.o) >= 0) ringU(b); });
+      else if (u.part === 2) sc.L.p2.forEach(function (b) { if (b.q === u.q && b.r === u.r && u.opts.indexOf(b.s) >= 0) ringU(b); });
+      else if (u.part === 3) sc.L.p3.forEach(function (b) { if (b.q === u.q && b.c === u.c && (u.keys || []).length && u.opts.some(function (i) { return u.keys[i] === b.k; })) ringU(b); });
+      else if (u.part === 'sbd') sc.L.sbd.forEach(function (b) { if (b.c === u.c && u.opts.indexOf(b.d) >= 0) ringU(b); });
+      else if (u.part === 'md') sc.L.md.forEach(function (b) { if (b.c === u.c && u.opts.indexOf(b.d) >= 0) ringU(b); });
     });
 
     // Vẽ Số báo danh & Mã đề
@@ -7002,6 +7094,20 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
       h +=
         '<div class="note"><b>Một số ô vuông giữa mép phiếu bị che hoặc mờ.</b> Kết quả vẫn đọc ' +
         'được, nhưng nên kiểm tra kỹ các câu ở vùng giữa phiếu.</div>';
+    if (scan.uncertain && scan.uncertain.length) {
+      const lbl = function (u) {
+        if (u.part === 1) return 'Phần I câu ' + (u.q + 1);
+        if (u.part === 2) return 'Phần II câu ' + (u.q + 1) + ' ý ' + 'abcd'[u.r];
+        if (u.part === 3) return 'Phần III câu ' + (u.q + 1) + ' cột ' + (u.c + 1);
+        return (u.part === 'sbd' ? 'SBD' : 'Mã đề') + ' cột ' + (u.c + 1);
+      };
+      h +=
+        '<div class="note"><b>' + scan.uncertain.length + ' ô chưa chắc đã khoanh tím nét đứt</b> (' +
+        scan.uncertain.map(function (u) { return lbl(u) + ' — ' + u.reason; }).join('; ') +
+        '). Kiểm tra các ô này trên ảnh, sửa đáp án bên dưới nếu máy đọc chưa đúng.</div>';
+    }
+    if (scan.clarity != null && scan.clarity < 0.7)
+      h += '<div class="note"><b>Ảnh hơi mờ hoặc thiếu sáng</b> (độ rõ ' + Math.round(scan.clarity * 100) + '%). Kết quả vẫn đọc được ở mức Tiêu chuẩn; nên kiểm tra kỹ các ô khoanh tím.</div>';
     if ((scan.sbdStr + scan.mdStr).indexOf('?') >= 0)
       h +=
         '<div class="note"><b>Số báo danh hoặc mã đề có cột bị tô nhiều ô.</b> Sửa lại trong các ô ' +
@@ -7025,6 +7131,10 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         quad: [
           'Không ghép được 4 góc của phiếu.',
           'Có thể ảnh chụp quá gần hoặc có nhiều vật đen trong khung. Chụp lại sát vào tờ phiếu, nền sáng hơn.'
+        ],
+        clarity: [
+          'Ảnh chưa đủ rõ theo mức Cao đã cài.',
+          'Chụp lại gần hơn, đủ sáng, giữ máy song song mặt phiếu và chờ lấy nét. Hoặc đổi Yêu cầu độ rõ ảnh sang Tiêu chuẩn ở mục Đáp án để vẫn chấm kèm khoanh tím câu mờ.'
         ],
         orient: [
           'Thấy 4 góc nhưng không nhận ra các vạch đen nhỏ ở mép phải phiếu.',
@@ -7185,7 +7295,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         this.value = '';
         if (!f) return;
         try {
-          await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+          await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
           const reader = new FileReader();
           reader.onload = function (e) {
             try {
@@ -7553,7 +7663,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
     c.drawImage(s.rect, 0, 0);
     paintRect(
       cvs,
-      { L: s.L, p1: s.p1, p2: s.p2, p3: s.p3, sbd: s.sbd, md: s.md },
+      { L: s.L, p1: s.p1, p2: s.p2, p3: s.p3, sbd: s.sbd, md: s.md, uncertain: s.uncertain || [] },
       csOf(),
       cfg.versions[s.ver]
     );
@@ -7628,6 +7738,10 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
       }),
       essay: g.essay,
       ans: { p1: s.p1, p2: s.p2, p3: s.p3 },
+      uncertain: s.uncertain || [],
+      clarity: s.clarity != null ? s.clarity : null,
+      subject: cfg.subject || '',
+      room: cfg.room || '',
       sheet: cfg.sheet,
       cs: csOf()
     };
@@ -7789,7 +7903,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         this.value = '';
         if (!f) return;
         try {
-          await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+          await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
           const reader = new FileReader();
           reader.onload = function (e) {
             try {
@@ -7816,6 +7930,55 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         } catch (err) { alert('Không tải được thư viện Excel.'); }
       };
     }
+  }
+  /* Độ khó từng câu (đợt 3): tỉ lệ đúng theo từng mã đề (câu cùng số ở mã khác là câu khác), kèm số
+     bỏ trống. Bài sai mã đề/không có đáp án chi tiết bị loại và đếm riêng. */
+  function itemStats(view) {
+    const groups = {};
+    let excluded = 0;
+    (view || []).forEach(function (r) {
+      if (!r.ans) { excluded++; return; }
+      const nz = function (c) { return String(c || '').replace(/^0+(?=\d)/, ''); };
+      let vi = cfg.versions.findIndex(function (v) { return v.code && nz(v.code) === nz(r.md); });
+      if (vi < 0 && cfg.versions.length === 1 && !cfg.versions[0].code) vi = 0;
+      if (vi < 0) { excluded++; return; }
+      const ver = cfg.versions[vi],
+        cs = r.cs || csOf(),
+        key = (r.subject || cfg.subject || '') + '|' + (r.md || ver.code || ''),
+        g = groups[key] || (groups[key] = { subject: r.subject || cfg.subject || '', md: r.md || ver.code || '', n: 0, p1: [], p2: [], p3: [] });
+      const gr = gradeAll({ p1: r.ans.p1, p2: r.ans.p2, p3: r.ans.p3 }, cs, ver);
+      g.n++;
+      gr.p1.st.forEach(function (st, q) {
+        const a = g.p1[q] || (g.p1[q] = { ok: 0, blank: 0, n: 0 });
+        if (st === 'skip') return;
+        a.n++; if (st === 'ok') a.ok++; if (st === 'blank') a.blank++;
+      });
+      gr.p2.per.forEach(function (per, q) {
+        per.items.forEach(function (st, ri) {
+          const a = (g.p2[q] || (g.p2[q] = []))[ri] || (g.p2[q][ri] = { ok: 0, blank: 0, n: 0 });
+          if (st === 'skip') return;
+          a.n++; if (st === 'ok') a.ok++; if (st === 'blank') a.blank++;
+        });
+      });
+      gr.p3.st.forEach(function (st, q) {
+        const a = g.p3[q] || (g.p3[q] = { ok: 0, blank: 0, n: 0 });
+        if (st === 'skip') return;
+        a.n++; if (st === 'ok') a.ok++; if (st === 'blank') a.blank++;
+      });
+    });
+    return { groups: Object.keys(groups).map(function (k) { return groups[k]; }), excluded: excluded };
+  }
+  function itemStatsRows(view) {
+    const rows = [['Môn', 'Mã đề', 'Phần', 'Câu', 'Ý', 'Số bài', 'Đúng', 'Tỉ lệ đúng %', 'Bỏ trống']];
+    itemStats(view).groups.forEach(function (g) {
+      const push = function (part, q, ri, a) {
+        if (a && a.n) rows.push([g.subject, g.md, part, q + 1, ri == null ? '' : 'abcd'[ri], a.n, a.ok, Math.round((a.ok / a.n) * 1000) / 10, a.blank]);
+      };
+      g.p1.forEach(function (a, q) { push('I', q, null, a); });
+      g.p2.forEach(function (row, q) { (row || []).forEach(function (a, ri) { push('II', q, ri, a); }); });
+      g.p3.forEach(function (a, q) { push('III', q, null, a); });
+    });
+    return rows;
   }
   function renderRes() {
     const host = $('#resCard'),
@@ -7850,7 +8013,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
       
       h += '<div class="item" style="align-items: flex-start; padding: 12px 0;"><div>' + nameStr +
         '<div class="meta" style="font-size: 13px; color: var(--muted); font-weight: 600;">SBD ' + esc(r.sbd) + ' · Mã đề ' + esc(r.md) + '</div>' +
-        '<div class="meta" style="margin-top: 4px;">' + tm + pt + (r.edited ? ' · đã sửa' : '') + '</div></div>' +
+        '<div class="meta" style="margin-top: 4px;">' + tm + pt + (r.edited ? ' · đã sửa' : '') + ((r.uncertain || []).length ? ' · <span style="color:#a855f7;font-weight:700">' + r.uncertain.length + ' ô chưa chắc</span>' : '') + '</div></div>' +
         '<span class="sc">' + fmt(r.total) + '</span><button type="button" data-del="' + r.id + '" aria-label="Xoá bài này">×</button><div class="rowbtns">' +
         (r.nm ? '<img class="nmthumb" data-nm="' + r.id + '" data-edit="' + r.id + '" alt="Họ tên học sinh">' : '') +
         '<button type="button" class="viewimg" data-edit="' + r.id + '">Xem và sửa bài</button>' + ((cfg.essayMax || 0) > 0 ? '<label style="font-size:13px">Điểm tự luận (tối đa ' + fmt(cfg.essayMax) + '): <input type="number" min="0" max="' + cfg.essayMax + '" step="0.25" inputmode="decimal" data-essay="' + r.id + '" value="' + (r.essay || 0) + '" style="width:76px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)"></label>' : '') + '</div></div>';
@@ -7962,6 +8125,8 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
       max: r.max,
       sheet: sheet,
       cs: cs,
+      essay: r.essay || 0,
+      uncertain: r.uncertain || [],
       base: null,
       legacy: false,
       msg: '',
@@ -8001,7 +8166,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
             const nz = function (c) { return String(c).replace(/^0+(?=\d)/, ''); };
             const isMatched = cfg.versions.some(function(v) { return v.code && nz(v.code) === nz(ed.md); }) || (cfg.versions.length === 1 && !cfg.versions[0].code);
             if(ed.p1) ed.p1.isMatched = isMatched;
-            return gradeAll({ p1: ed.p1, p2: ed.p2, p3: ed.p3 }, ed.cs, edVer());
+            return gradeAll({ p1: ed.p1, p2: ed.p2, p3: ed.p3, essay: ed.essay || 0 }, ed.cs, edVer());
         });
     }
   function edPaint() {
@@ -8015,7 +8180,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
     withSheet(ed.sheet, function () {
       paintRect(
         cv,
-        { L: makeLayout(ed.cs), p1: ed.p1, p2: ed.p2, p3: ed.p3, sbd: ed.sbd.split(''), md: ed.md.split('') },
+        { L: makeLayout(ed.cs), p1: ed.p1, p2: ed.p2, p3: ed.p3, sbd: ed.sbd.split(''), md: ed.md.split(''), uncertain: ed.uncertain || [] },
         ed.cs,
         edVer()
       );
@@ -8043,7 +8208,8 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
       '"></div>' +
       '<div class="field"><label class="lbl" for="reMd">Mã đề</label><input id="reMd" class="mono" inputmode="numeric" maxlength="4" value="' +
       esc(ed.md) +
-      '"></div></div>';
+      '\"></div></div><p class="hint" id="reStu"></p>' +
+      ((ed.uncertain || []).length ? '<div class="note"><b>' + ed.uncertain.length + ' ô chưa chắc khi quét</b> đã khoanh tím nét đứt trên ảnh. Sửa SBD để gán lại học sinh, sửa mã đề/đáp án thì điểm và vòng khoanh tự cập nhật.</div>' : '');
     if (ed.hasAns) {
       const g = edGrade();
       let p = g.parts || [g.p1.pts, g.p2.pts, g.p3.pts];
@@ -8141,9 +8307,17 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
         'báo danh, mã đề và điểm tổng.</p>';
       body.innerHTML = h;
     }
+    const stuHint = function () {
+      const el = $('#reStu');
+      if (!el) return;
+      const info = getStudentInfo(ed.sbd);
+      el.textContent = info && info.name ? 'Học sinh: ' + info.name + (info.cls ? ' · Lớp ' + info.cls : '') : 'Chưa khớp học sinh nào với SBD này.';
+    };
+    stuHint();
     $('#reSbd').oninput = function () {
       ed.sbd = this.value.replace(/[^0-9_?]/g, '');
       this.value = ed.sbd;
+      stuHint();
       if (ed.hasAns) edPaint();
     };
     $('#reMd').onchange = function () {
@@ -8208,6 +8382,7 @@ function paintMarks(c, sc, g, ver, lw, ringFn) {
           return Math.round(x * 100) / 100;
         });
         r.ans = { p1: ed.p1, p2: ed.p2, p3: ed.p3 };
+        r.essay = g.essay;
       } else {
         const t = parseFloat(String($('#reTot').value).replace(',', '.'));
         if (isFinite(t) && t >= 0) r.total = Math.round(t * 100) / 100;
@@ -9070,7 +9245,7 @@ let qrState = { kind: 'idle' },
         qrState = { kind: 'busy' };
         renderQr();
         try {
-          await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+          await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
           const reader = new FileReader();
           reader.onload = function (e) {
             try {
@@ -9411,11 +9586,12 @@ let qrState = { kind: 'idle' },
 
   // Nâng cấp xuất Excel thay vì CSV
   exportCsv = async function() {
-      const rows = [['Thời gian', 'Số báo danh', 'Họ và tên', 'Lớp', 'Mã đề', 'Phần I', 'Phần II', 'Phần III', 'Tổng điểm', 'Điểm tối đa']];
+      const examName = (curList() && curList().name) || '';
+      const rows = [['Kỳ thi', 'Môn', 'Phòng thi', 'Thời gian', 'Số báo danh', 'Họ và tên', 'Lớp', 'Mã đề', 'Phần I', 'Phần II', 'Phần III', 'Tự luận', 'Tổng điểm', 'Điểm tối đa', 'Ô chưa chắc']];
       listRes().slice().reverse().forEach(function (r) {
           const p = r.parts || ['', '', ''];
           const info = getStudentInfo(r.sbd) || {name: '', cls: ''};
-          rows.push([new Date(r.t).toLocaleString('vi-VN'), r.sbd, info.name, info.cls, r.md, p[0], p[1], p[2], r.total, r.max]);
+          rows.push([examName, r.subject || cfg.subject || '', r.room || cfg.room || '', new Date(r.t).toLocaleString('vi-VN'), r.sbd, info.name, info.cls, r.md, p[0], p[1], p[2], r.essay || 0, r.total, r.max, (r.uncertain || []).length]);
       });
       const msg = $('#resMsg');
       if (typeof XLSX === 'undefined') { /* CDN chưa tải được: xuất CSV dự phòng, BOM cho Excel đọc tiếng Việt */
@@ -9425,6 +9601,7 @@ let qrState = { kind: 'idle' },
         return;
       }
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "BangDiem");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(itemStatsRows(listRes())), "DoKhoCauHoi");
       XLSX.writeFile(wb, `BangDiem_NTMIX_${Date.now()}.xlsx`);
       if (msg) msg.textContent = 'Đã tải bảng điểm Excel.';
   };
